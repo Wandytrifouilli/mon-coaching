@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { db, doc, collection, onSnapshot, setDoc, deleteDoc, writeBatch, getDocs, getDoc, auth, onAuthStateChanged, signOut, isCoachUser, loginWithCode, API_BASE } from "./firebase.js";
 import { REMUSC_CF_PROG, REMUSC_CF_EXERCISES } from "./seedRemuscCrossfit.js";
 import { REMUSC_CF_C2_PROG } from "./seedRemuscCrossfitC2.js";
+import { FULLBODY_TAHAR_C2_PROG } from "./seedFullBodyTaharC2.js";
 import { PREPA_PL_PROG, PREPA_PL_EXERCISES } from "./seedPrepaPowerlifting.js";
 import PerfBoard from "./PerfBoard.jsx";
 import { COACH_VIDEO_EXERCISES, COACH_VIDEO_LINKS, COACH_VIDEO_MARK, coachVideoFor } from "./seedCoachVideos.js";
@@ -1855,6 +1856,8 @@ SEED_EX.push(...REMUSC_CF_EXERCISES.filter(e=>!SEED_EX.some(x=>x.id===e.id)));
 SEED_PROGRAMS.push(REMUSC_CF_PROG);
 // Cycle 2 — 8 semaines (voir src/seedRemuscCrossfitC2.js)
 SEED_PROGRAMS.push(REMUSC_CF_C2_PROG);
+// Full body 3 mois (Tahar) — Cycle 2 (voir src/seedFullBodyTaharC2.js)
+SEED_PROGRAMS.push(FULLBODY_TAHAR_C2_PROG);
 
 // Prépa générale avant powerlifting — 7 semaines (voir src/seedPrepaPowerlifting.js)
 SEED_EX.push(...PREPA_PL_EXERCISES.filter(e=>!SEED_EX.some(x=>x.id===e.id)));
