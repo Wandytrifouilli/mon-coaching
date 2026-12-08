@@ -6,6 +6,7 @@ import { REMUSC_CF_C2_PROG } from "./seedRemuscCrossfitC2.js";
 import { FULLBODY_TAHAR_C2_PROG } from "./seedFullBodyTaharC2.js";
 import { PREPA_PL_PROG, PREPA_PL_EXERCISES } from "./seedPrepaPowerlifting.js";
 import PerfBoard from "./PerfBoard.jsx";
+import { LOAD_REF_GROUPS, loadRefOf, computeTarget, targetText } from "./loadRefs.js";
 import { COACH_VIDEO_EXERCISES, COACH_VIDEO_LINKS, COACH_VIDEO_MARK, coachVideoFor } from "./seedCoachVideos.js";
 import { estimateSecPerRep, customSecPerRep, secPerRepOf, sessionBreakdown, fmtMinutes, isTextBlock, isChained, textMinutes } from "./sessionTime.js";
 
@@ -101,23 +102,8 @@ const rnd=v=>Math.round(v);
 const rnd1=v=>Math.round(v*10)/10;
 
 // ─── PERFORMANCES / TESTS ─────────────────────────────────────────────────────
-const LOAD_REFS = [
-  {id:"none",       label:"—",             testKey:null,         unit:""},
-  {id:"1rm_squat",  label:"% 1RM Squat",   testKey:"rm_squat",  unit:"kg"},
-  {id:"1rm_bench",  label:"% 1RM Bench",   testKey:"rm_bench",  unit:"kg"},
-  {id:"1rm_sdt",    label:"% 1RM SDT",     testKey:"rm_sdt",    unit:"kg"},
-  {id:"fcmax",      label:"% FCmax",        testKey:"fcmax",     unit:"bpm"},
-  {id:"vma",        label:"% VMA",          testKey:"vma",       unit:"km/h"},
-];
+// Références de charge en % (tests, 1RM des Performances, FCmax, VMA) : voir src/loadRefs.js
 const EMPTY_TESTS={fcmax:"",vma:"",rm_squat:"",rm_bench:"",rm_sdt:"",tractions_max:"",pompes_max:"",gainage_max:"",notes:""};
-const computeLoad=(pe,tests)=>{
-  const ref=LOAD_REFS.find(r=>r.id===(pe.loadRef||"none"));
-  if(!ref||ref.id==="none"||!tests)return null;
-  const base=parseFloat(tests[ref.testKey]);
-  const pct=parseFloat(pe.targetLoad);
-  if(!base||!pct)return null;
-  return{value:Math.round(pct/100*base),unit:ref.unit,label:ref.label,pct};
-};
 
 // ─── SEED DATA ────────────────────────────────────────────────────────────────
 const SEED_EX = [
@@ -2013,10 +1999,15 @@ const dropExAt=(list,i)=>{
 };
 const usesExercise=(p,exId)=>(p.weeks||[]).some(w=>(w.days||[]).some(d=>(d.exercises||[]).some(e=>e.exId===exId)));
 
+// Programmes terminés par le coach (le client les garde en consultation, ils ne sont plus « en cours »)
+const finishedOf=c=>(c?.finishedPrograms||[]);
+const isFinishedProg=(c,id)=>finishedOf(c).some(f=>String(f.id)===String(id));
+const activeProgIds=c=>(c?.programs||[]).filter(id=>!isFinishedProg(c,id));
+
 // Statut de suivi d'un client (accueil + liste clients)
 const ORANGE="#E0A052";
 const clientStatus=c=>{
-  if(!(c.programs||[]).length) return {key:"noprog",label:"Sans programme",color:G.red};
+  if(!activeProgIds(c).length) return {key:"noprog",label:"Sans programme",color:G.red};
   const last=lastLogOf(c);
   if(!last) return {key:"new",label:"Pas encore commencé",color:"#9a9a9a"};
   const n=daysSince(last.date);
@@ -2584,7 +2575,7 @@ function ClientDetail({data,client:c,go,initialTab}){
   const last=lastLogOf(c);
   const thisWeek=done.filter(l=>String(l.date)>=mondayISO()).length;
   const st=clientStatus(c);
-  const assigned=programs.filter(p=>(c.programs||[]).includes(p.id));
+  const assigned=programs.filter(p=>activeProgIds(c).includes(p.id));
   const copyCode=async()=>{
     try{await navigator.clipboard.writeText(c.code);toast("Code copié");}
     catch{toast(`Code : ${c.code}`);}
@@ -2681,12 +2672,24 @@ function ClientProgramsTab({data,client:c,upd,go}){
   const {confirm,toast}=useUI();
   const [picker,setPicker]=useState(false);
   const logs=c.sessionLogs||[];
-  const assigned=programs.filter(p=>(c.programs||[]).includes(p.id));
+  const assigned=programs.filter(p=>activeProgIds(c).includes(p.id));
+  const finished=finishedOf(c).map(f=>({f,p:programs.find(p=>String(p.id)===String(f.id))})).filter(x=>x.p&&(c.programs||[]).includes(x.p.id))
+    .sort((a,b)=>String(b.f.at||"").localeCompare(String(a.f.at||"")));
   const assign=p=>{upd(x=>({...x,programs:[...(x.programs||[]),p.id]}));setPicker(false);toast(`${p.name} assigné`);};
   const unassign=async p=>{
     const ok=await confirm({title:"Retirer ce programme ?",text:`${p.name} ne sera plus visible par ${firstName(c.name)}. L'historique de ses séances est conservé.`,confirm:"Retirer",danger:true});
-    if(ok) upd(x=>({...x,programs:(x.programs||[]).filter(id=>id!==p.id)}));
+    if(ok) upd(x=>({...x,programs:(x.programs||[]).filter(id=>id!==p.id),finishedPrograms:finishedOf(x).filter(f=>String(f.id)!==String(p.id))}));
   };
+  // Terminer : le programme reste visible chez le client, en « Programmes terminés »
+  const finish=async p=>{
+    const pp=progProgress(p,logs);
+    const ok=await confirm({title:"Terminer ce programme ?",confirm:"Terminer le programme",
+      text:`${pp.done}/${pp.total} séances notées. ${firstName(c.name)} le gardera dans son app en « Programmes terminés », et tu pourras lui assigner le suivant.`});
+    if(!ok) return;
+    upd(x=>({...x,finishedPrograms:[...finishedOf(x).filter(f=>String(f.id)!==String(p.id)),{id:p.id,at:todayISO()}]}));
+    toast(`${p.name} terminé`);
+  };
+  const reopen=p=>{upd(x=>({...x,finishedPrograms:finishedOf(x).filter(f=>String(f.id)!==String(p.id))}));toast(`${p.name} de nouveau en cours`);};
   const personalize=p=>{
     const copy={...clone(p),id:Date.now(),name:`${p.name} (${firstName(c.name)})`,_copy:true};
     delete copy._v;
@@ -2697,7 +2700,7 @@ function ClientProgramsTab({data,client:c,upd,go}){
   };
   return(
     <>
-      {assigned.length===0&&<EmptyState icon="clipboard" title="Aucun programme assigné" text={`Assigne un programme pour que ${firstName(c.name)} voie ses séances.`}/>}
+      {assigned.length===0&&<EmptyState icon="clipboard" title={finished.length?"Aucun programme en cours":"Aucun programme assigné"} text={`Assigne un programme pour que ${firstName(c.name)} voie ses séances.`}/>}
       {assigned.map(p=>{
         const pp=progProgress(p,logs);
         const nx=nextSessionOf(p,logs);
@@ -2722,11 +2725,31 @@ function ClientProgramsTab({data,client:c,upd,go}){
               <Btn size="sm" variant="ghost" icon="chart" onClick={()=>go("clients",{clientId:c.id,programId:p.id})}>Séances et résultats</Btn>
               {!p._copy&&<Btn size="sm" variant="quiet" icon="edit" onClick={()=>personalize(p)}>Personnaliser</Btn>}
               {p._copy&&<Btn size="sm" variant="quiet" icon="edit" onClick={()=>go("programs",{programId:p.id,mode:"edit"})}>Modifier</Btn>}
+              <Btn size="sm" variant="quiet" icon="check" style={{marginLeft:"auto",color:G.green}} onClick={()=>finish(p)}>Terminer</Btn>
             </div>
           </Card>
         );
       })}
       <Btn variant="ghost" icon="plus" style={{width:"100%",marginTop:4,borderStyle:"dashed"}} onClick={()=>setPicker(true)}>Assigner un programme</Btn>
+      {finished.length>0&&<>
+        <SectionTitle>Programmes terminés</SectionTitle>
+        {finished.map(({f,p})=>{
+          const pp=progProgress(p,logs);
+          return(
+            <Card key={p.id} style={{marginBottom:8,padding:"12px 14px",opacity:.85}}>
+              <div style={{display:"flex",alignItems:"center",gap:10}}>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontWeight:700,fontSize:14.5,...ellipsis}}>{p.name}</div>
+                  <div style={{fontSize:12,color:C.muted,marginTop:3}}>Terminé le {f.at?fmtDate(f.at):"—"} · {pp.done}/{pp.total} séances notées</div>
+                </div>
+                <Btn size="sm" variant="quiet" icon="chart" onClick={()=>go("clients",{clientId:c.id,programId:p.id})}>Résultats</Btn>
+                <Btn size="sm" variant="quiet" onClick={()=>reopen(p)}>Reprendre</Btn>
+                <IconBtn icon="x" label="Retirer le programme" variant="quiet" size={32} onClick={()=>unassign(p)}/>
+              </div>
+            </Card>
+          );
+        })}
+      </>}
       {picker&&<ProgramPickerModal programs={programs.filter(p=>!(c.programs||[]).includes(p.id))} onPick={assign} onClose={()=>setPicker(false)}/>}
     </>
   );
@@ -3183,9 +3206,8 @@ function programToText(program,exercises,client){
           if(pe.text) L.push(...String(pe.text).split("\n").map(x=>`   ${x}`));
           return;
         }
-        const ref=LOAD_REFS.find(r=>r.id===(pe.loadRef||"none"));
-        const comp=client?computeLoad(pe,t):null;
-        const load=pe.targetLoad?(ref&&ref.id!=="none"?`${pe.targetLoad} ${ref.label}${comp?` (≈ ${comp.value} ${comp.unit})`:""}`:String(pe.targetLoad)):"";
+        const ref=loadRefOf(pe.loadRef);
+        const load=pe.targetLoad?(ref.id!=="none"?(client?targetText(pe,client):`${pe.targetLoad} ${ref.label}`):String(pe.targetLoad)):"";
         const parts=[`${pe.sets||"?"} × ${pe.reps||"?"}`,load&&`charge ${load}`,isChained(list,i)?"enchaîné sans repos avec le suivant":pe.rest&&`repos ${pe.rest}`].filter(Boolean);
         L.push(`${labels[i]}. ${exName(pe.exId)} — ${parts.join(" · ")}`);
         if(pe.note) L.push(`   Note : ${pe.note}`);
@@ -3326,8 +3348,7 @@ function ProgramDetail({data,program,client,go,onBack,backLabel}){
             </Card>
           );
           const ex=exercises.find(e=>e.id===pe.exId);
-          const comp=computeLoad(pe,client?.tests);
-          const ref=LOAD_REFS.find(r=>r.id===pe.loadRef&&r.id!=="none");
+          const ref=loadRefOf(pe.loadRef);
           const res=dayLog?.exercises?.find(e=>e.exId===pe.exId);
           const chained=isChained(list,i);
           return(
@@ -3337,7 +3358,7 @@ function ProgramDetail({data,program,client,go,onBack,backLabel}){
                 <div style={{flex:1,minWidth:0}}>
                   <div style={{fontWeight:700,fontSize:15}}>{ex?.name||"Exercice supprimé"}</div>
                   <div style={{fontSize:13,color:"#c8c8c8",marginTop:4}}>{pe.sets} × {pe.reps}{chained?<span style={{color:G.goldLight}}> · enchaîner sans repos</span>:pe.rest?<span style={{color:C.muted}}> · repos {pe.rest}</span>:null}</div>
-                  {pe.targetLoad&&<div style={{fontSize:12.5,color:G.goldLight,marginTop:4}}>🎯 {comp?`${comp.value} ${comp.unit} (${comp.pct}% ${comp.label.replace("% ","")})`:`${pe.targetLoad}${ref?` · ${ref.label}`:""}`}</div>}
+                  {pe.targetLoad&&<div style={{fontSize:12.5,color:G.goldLight,marginTop:4}}>🎯 {ref.id==="none"?pe.targetLoad:client?targetText(pe,client):`${pe.targetLoad} ${ref.label}`}{client&&ref.id!=="none"&&!computeTarget(pe,client)&&<span style={{color:C.muted}}> · 1RM non renseigné</span>}</div>}
                   {pe.note&&<div style={{fontSize:12.5,color:"#bbb",marginTop:6,lineHeight:1.45}}>📝 {pe.note}</div>}
                 </div>
                 {ex&&<VideoBtn ex={ex}/>}
@@ -3596,7 +3617,8 @@ function ProgramEditor({data,init,title,onSave,onCancel}){
                         <label style={{display:"block",gridColumn:wide?"auto":"1 / -1"}}>
                           <div style={{fontSize:10.5,color:C.muted,fontWeight:700,letterSpacing:.6,textTransform:"uppercase",marginBottom:4}}>% calculé sur</div>
                           <Select value={pe.loadRef||"none"} onChange={e=>updEx(i,"loadRef",e.target.value)} style={{height:38,fontSize:14,color:pe.loadRef&&pe.loadRef!=="none"?G.goldLight:C.muted}}>
-                            {LOAD_REFS.map(r=><option key={r.id} value={r.id}>{r.id==="none"?"Charge fixe":r.label}</option>)}
+                            <option value="none">Charge fixe</option>
+                            {LOAD_REF_GROUPS.map(g=><optgroup key={g.label} label={g.label}>{g.refs.map(r=><option key={r.id} value={r.id}>{r.label}</option>)}</optgroup>)}
                           </Select>
                         </label>
                       </div>

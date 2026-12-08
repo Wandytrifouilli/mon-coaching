@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback, createContext, useContext, Fr
 import { db, doc, collection, onSnapshot, setDoc, deleteDoc, auth, onAuthStateChanged, signOut, isCoachUser, loginWithCode } from "./firebase.js";
 import { sessionMinutes, fmtMinutes, isTextBlock, isChained, textMinutes } from "./sessionTime.js";
 import PerfBoard from "./PerfBoard.jsx";
+import { loadRefOf, computeTarget, targetText } from "./loadRefs.js";
 
 
 // ─── THEME ────────────────────────────────────────────────────────────────────
@@ -504,25 +505,13 @@ const toEmbed=url=>{
 // Sans lien du coach, le bouton vidéo propose une recherche YouTube : chaque exercice garde sa démo
 const videoSearchUrl=name=>`https://www.youtube.com/results?search_query=${encodeURIComponent(`${name} exercice technique`)}`;
 
-// Charges en % (1RM, FCmax, VMA) calculées à partir des tests du client — même logique que l'espace coach
-const LOAD_REFS=[
-  {id:"1rm_squat",label:"1RM Squat",testKey:"rm_squat",unit:"kg"},
-  {id:"1rm_bench",label:"1RM Bench",testKey:"rm_bench",unit:"kg"},
-  {id:"1rm_sdt",label:"1RM SDT",testKey:"rm_sdt",unit:"kg"},
-  {id:"fcmax",label:"FCmax",testKey:"fcmax",unit:"bpm"},
-  {id:"vma",label:"VMA",testKey:"vma",unit:"km/h"},
-];
+// Charges en % (1RM des tests ou des Performances, FCmax, VMA) — même logique que l'espace coach (src/loadRefs.js)
 // Retourne {text, load, unit} : texte de l'objectif + valeur à pré-remplir dans le champ charge
-const slotTarget=(pe,tests)=>{
+const slotTarget=(pe,client)=>{
   const raw=String(pe.targetLoad??"").trim();
-  const ref=LOAD_REFS.find(r=>r.id===pe.loadRef);
-  if(ref){
-    const pct=parseFloat(raw), base=parseFloat(tests?.[ref.testKey]);
-    if(pct&&base){
-      const v=Math.round(pct/100*base);
-      return {text:`${v} ${ref.unit} (${pct}% ${ref.label})`,load:ref.unit==="kg"?String(v):"",unit:ref.unit==="kg"?"kg":null};
-    }
-    return {text:raw?`${raw}% ${ref.label}`:"",load:"",unit:null};
+  if(loadRefOf(pe.loadRef).id!=="none"){
+    const t=computeTarget(pe,client);
+    return {text:targetText(pe,client),load:t&&t.unit==="kg"?String(t.value):"",unit:t&&t.unit==="kg"?"kg":null};
   }
   if(!raw) return {text:"",load:"",unit:null};
   const m=raw.match(/^(\d+(?:[.,]\d+)?)\s*(kg)?$/i);
@@ -767,7 +756,11 @@ function ClientPortal({client:live,clientId,updateClient,programs,exercises,onLo
 
   const [confirm,confirmNode]=useConfirm();
   const [videoEx,setVideoEx]=useState(null);
-  const assigned=programs.filter(p=>(live.programs||[]).some(id=>String(id)===String(p.id)));
+  // Programmes terminés par le coach : toujours consultables, mais plus « en cours »
+  const isDone=p=>(live.finishedPrograms||[]).some(f=>String(f.id)===String(p.id));
+  const mine=programs.filter(p=>(live.programs||[]).some(id=>String(id)===String(p.id)));
+  const assigned=mine.filter(p=>!isDone(p));
+  const finished=mine.filter(isDone);
   const next=assigned.map(p=>nextSessionOf(p,logs)).find(Boolean);
 
   const startSession=async(prog,weekIdx,day,dayIdx)=>{
@@ -781,7 +774,7 @@ function ClientPortal({client:live,clientId,updateClient,programs,exercises,onLo
       if(isTextBlock(pe)) return{kind:"text",name:pe.title||"Bloc libre",text:pe.text||"",minutes:textMinutes(pe),rest:"",unit:"",sensation:"",
         sets:[{reps:"",load:"",done:false,actualReps:""}]};
       const ex=exercises.find(e=>e.id===pe.exId);
-      const target=slotTarget(pe,live.tests);
+      const target=slotTarget(pe,live);
       return{exId:pe.exId,name:ex?.name||"",videoUrl:ex?.videoUrl||"",notes:ex?.notes||"",coachNote:pe.note||"",target:target.text,muscle:ex?.muscle||"",rest:String(pe.rest||""),linkNext:isChained(list,i),unit:target.unit||"kg",sensation:"",
         sets:Array.from({length:Math.max(1,Number(pe.sets)||1)},()=>({reps:String(pe.reps??""),load:target.load,done:false,actualReps:""}))};
     });
@@ -848,7 +841,7 @@ function ClientPortal({client:live,clientId,updateClient,programs,exercises,onLo
       <div key={tab} style={{position:"absolute",inset:0,overflowY:"auto",overscrollBehavior:"contain",WebkitOverflowScrolling:"touch"}}>
         <div className="fu" style={{maxWidth:640,margin:"0 auto",padding:`22px 18px ${session?190:130}px`}}>
           {tab==="home"&&<HomeTab {...common} next={next} onOpenTrain={openTrain} onProfile={()=>setProfileOpen(true)} setTab={setTab}/>}
-          {tab==="train"&&<TrainTab {...common} sel={trainSel} setSel={setTrainSel}/>}
+          {tab==="train"&&<TrainTab {...common} finished={finished} sel={trainSel} setSel={setTrainSel}/>}
           {tab==="food"&&<NutritionTab live={live} foods={foods}/>}
           {tab==="progress"&&<ProgressTab logs={logs} programs={programs} onPerf={()=>setTab("perf")}/>}
           {tab==="perf"&&<PerfTab live={live} updateClient={updateClient}/>}
@@ -1036,8 +1029,10 @@ const DateBadge=({iso})=>{
 };
 
 // ─── ENTRAÎNEMENT ─────────────────────────────────────────────────────────────
-function TrainTab({live,logs,assigned,session,exercises,sel,setSel,onStart,onResume}){
-  const prog=assigned.find(p=>String(p.id)===String(sel.progId))||assigned[0];
+function TrainTab({live,logs,assigned,finished=[],session,exercises,sel,setSel,onStart,onResume}){
+  const all=[...assigned,...finished];
+  const prog=all.find(p=>String(p.id)===String(sel.progId))||all[0];
+  const isOld=!!prog&&finished.some(p=>String(p.id)===String(prog.id));
   const weekBar=useRef(null);
   const n=prog?nextSessionOf(prog,logs):null;
   const wi=prog&&sel.wi!=null&&prog.weeks?.[sel.wi]?sel.wi:(n?n.wi:0);
@@ -1056,14 +1051,16 @@ function TrainTab({live,logs,assigned,session,exercises,sel,setSel,onStart,onRes
   return(<>
     <PageTitle>Entraînement</PageTitle>
 
-    {assigned.length>1&&(
+    {all.length>1&&(
       <div className="noscroll" style={{display:"flex",gap:8,overflowX:"auto",margin:"0 -18px 14px",padding:"0 18px"}}>
-        {assigned.map(p=>{
+        {all.map(p=>{
           const a=String(p.id)===String(prog.id);
-          return <button key={p.id} onClick={()=>pick(p.id,null)} style={{flexShrink:0,height:38,padding:"0 16px",borderRadius:99,border:`1px solid ${a?G.gold+"88":C.line2}`,background:a?G.gold+"1f":C.soft,color:a?G.goldLight:"#bbb",fontWeight:700,fontSize:13,cursor:"pointer"}}>{p.name}</button>;
+          const old=finished.includes(p);
+          return <button key={p.id} onClick={()=>pick(p.id,null)} style={{flexShrink:0,height:38,padding:"0 16px",borderRadius:99,border:`1px solid ${a?G.gold+"88":C.line2}`,background:a?G.gold+"1f":C.soft,color:a?G.goldLight:old?"#777":"#bbb",fontWeight:700,fontSize:13,cursor:"pointer"}}>{old?"✓ ":""}{p.name}</button>;
         })}
       </div>
     )}
+    {isOld&&<Card style={{padding:"12px 16px",marginBottom:12,fontSize:13,color:C.muted,borderColor:G.green+"33"}}>✓ Programme terminé : il reste consultable ici. {assigned.length?"Ton programme en cours est dans la liste ci-dessus.":""}</Card>}
 
     <Card style={{display:"flex",alignItems:"center",gap:16}}>
       <Ring value={pp.done} max={pp.total} size={72} stroke={7}>
@@ -1134,7 +1131,7 @@ function TrainTab({live,logs,assigned,session,exercises,sel,setSel,onStart,onRes
                   </div>
                 );
                 const ex=exercises.find(e=>e.id===pe.exId);
-                const t=slotTarget(pe,live.tests).text;
+                const t=slotTarget(pe,live).text;
                 return(
                   <div key={i} style={{display:"flex",alignItems:"center",gap:12,padding:"10px 0",borderTop:`1px solid ${C.line}`}}>
                     <div style={{width:24,fontFamily:G.fontD,fontWeight:800,color:/[A-Z]/.test(labels[i])?G.goldLight:C.dim,fontSize:14}}>{labels[i]}</div>
