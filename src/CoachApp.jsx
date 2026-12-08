@@ -3151,6 +3151,67 @@ function ProgramList({data,selId,onOpen,onNew}){
   );
 }
 
+// Programme complet en texte (à coller dans une conversation avec Claude, un mail…).
+// Avec un client : charges calculées sur ses tests, séances faites (charges, reps, ressentis, notes).
+function programToText(program,exercises,client){
+  const exName=id=>exercises.find(e=>String(e.id)===String(id))?.name||"Exercice supprimé";
+  const logs=client?.sessionLogs||[];
+  const t=client?.tests||{};
+  const L=[];
+  L.push(`PROGRAMME : ${program.name}`);
+  L.push([program.category,program.level,`${(program.weeks||[]).length} semaine(s)`].filter(Boolean).join(" · "));
+  if(client){
+    const pp=progProgress(program,logs);
+    L.push(`Suivi de ${client.name}${client.goal?` — objectif : ${client.goal}`:""} — ${pp.done}/${pp.total} séances faites`);
+    const tests=[["rm_squat","1RM squat","kg"],["rm_bench","1RM développé couché","kg"],["rm_sdt","1RM soulevé de terre","kg"],["vma","VMA","km/h"],["fcmax","FCmax","bpm"],["tractions_max","Tractions max","reps"],["pompes_max","Pompes max","reps"],["gainage_max","Gainage","s"]]
+      .filter(([k])=>t[k]).map(([k,l,u])=>`${l} ${t[k]} ${u}`);
+    if(tests.length) L.push(`Tests : ${tests.join(" · ")}`);
+    if(t.notes) L.push(`Notes tests : ${t.notes}`);
+  }
+  (program.weeks||[]).forEach((w,wi)=>{
+    L.push("",`=== ${w.label||`Semaine ${wi+1}`} ===`);
+    (w.days||[]).forEach((d,di)=>{
+      const list=d.exercises||[];
+      const labels=blockLabels(list);
+      L.push("",`-- ${d.label||`Séance ${di+1}`} --`);
+      list.forEach((pe,i)=>{
+        if(isTextBlock(pe)){
+          L.push(`${labels[i]}. [Bloc texte] ${pe.title||"Bloc libre"}${textMinutes(pe)?` (${textMinutes(pe)} min)`:""}`);
+          if(pe.text) L.push(...String(pe.text).split("\n").map(x=>`   ${x}`));
+          return;
+        }
+        const ref=LOAD_REFS.find(r=>r.id===(pe.loadRef||"none"));
+        const comp=client?computeLoad(pe,t):null;
+        const load=pe.targetLoad?(ref&&ref.id!=="none"?`${pe.targetLoad} ${ref.label}${comp?` (≈ ${comp.value} ${comp.unit})`:""}`:String(pe.targetLoad)):"";
+        const parts=[`${pe.sets||"?"} × ${pe.reps||"?"}`,load&&`charge ${load}`,isChained(list,i)?"enchaîné sans repos avec le suivant":pe.rest&&`repos ${pe.rest}`].filter(Boolean);
+        L.push(`${labels[i]}. ${exName(pe.exId)} — ${parts.join(" · ")}`);
+        if(pe.note) L.push(`   Note : ${pe.note}`);
+      });
+      const log=client?findDoneLog(logs,program.id,wi,di):null;
+      if(log){
+        L.push(`   >> Faite le ${log.date}${log.duration?` en ${log.duration} min`:""}`);
+        (log.exercises||[]).forEach(e=>{
+          if(e.kind==="text"){L.push(`      ${e.name} : ${e.done?"fait":"non fait"}`);return;}
+          const sets=(e.sets||[]).map(x=>`${x.reps||"?"}${x.load?` @ ${x.load}`:""}`).join(", ");
+          L.push(`      ${e.name} : ${sets||"—"}${e.sensation?` · ressenti ${e.sensation}`:""}`);
+        });
+        if(log.notes) L.push(`      Notes : ${log.notes}`);
+      }
+    });
+  });
+  return L.join("\n");
+}
+async function copyText(text){
+  try{await navigator.clipboard.writeText(text);return true;}
+  catch{
+    // Repli (navigateurs sans accès au presse-papiers) : sélection d'un champ caché
+    const ta=document.createElement("textarea");ta.value=text;ta.style.position="fixed";ta.style.opacity="0";
+    document.body.appendChild(ta);ta.select();
+    let ok=false;try{ok=document.execCommand("copy");}catch{ok=false;}
+    ta.remove();return ok;
+  }
+}
+
 function ProgramDetail({data,program,client,go,onBack,backLabel}){
   const {wide,confirm,toast}=useUI();
   const {setPrograms,clients,setClients,exercises}=data;
@@ -3195,6 +3256,7 @@ function ProgramDetail({data,program,client,go,onBack,backLabel}){
         </div>
         <div style={{display:"flex",gap:8}}>
           <Btn size="sm" icon="edit" onClick={()=>go("programs",{programId:program.id,mode:"edit"})}>Modifier</Btn>
+          <Btn size="sm" variant="ghost" icon="clipboard" onClick={async()=>toast(await copyText(programToText(program,exercises,client))?"Programme copié en texte : colle-le où tu veux":"Copie impossible sur ce navigateur")}>Copier en texte</Btn>
           {!client&&<IconBtn icon="copy" label="Dupliquer" onClick={duplicate}/>}
           {!client&&<IconBtn icon="trash" label="Supprimer" variant="danger" onClick={remove}/>}
         </div>
